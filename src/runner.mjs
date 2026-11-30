@@ -41,11 +41,19 @@ export async function runSeedMaskActor(input = {}, runtime = {}, options = {}) {
   const generateAuditReport = input.generateAuditReport !== false;
 
   const log = runtime.log || { info: () => {}, warning: () => {}, error: () => {} };
-  const charge = async (eventName, count = 1) => {
-    if (typeof runtime.charge === 'function') {
-      return await runtime.charge({ eventName, count });
+  const blockedEvents = new Set();
+  const canCharge = async (eventName) =>
+    !blockedEvents.has(eventName) && (!runtime.canCharge || await runtime.canCharge(eventName));
+  const charge = async (eventName) => {
+    if (!await canCharge(eventName)) return false;
+    if (!runtime.charge) return true;
+
+    const result = await runtime.charge({ eventName, count: 1 });
+    for (const [event, remaining] of Object.entries(result.chargeableWithinLimit ?? {})) {
+      if (remaining < 1) blockedEvents.add(event);
     }
-    return { chargedCount: count, chargeLimitReached: false };
+    if (result.eventChargeLimitReached) blockedEvents.add(eventName);
+    return result.chargedCount === 1;
   };
   const pushData = async (item) => {
     if (typeof runtime.pushData === 'function') await runtime.pushData(item);
@@ -67,43 +75,44 @@ export async function runSeedMaskActor(input = {}, runtime = {}, options = {}) {
   const datasetUrls = Array.isArray(input.datasetUrls) ? input.datasetUrls : [];
   for (const rawUrl of datasetUrls) {
     const trimmed = String(rawUrl || '').trim();
-    if (!trimmed) continue;
-    try {
-      const res = await fetchFn(trimmed, {
-        headers: { 'User-Agent': `seedmask-apify-actor/${ENGINE_VERSION}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const parsed = new URL(trimmed);
-      targets.push({
-        target: path.basename(parsed.pathname) || trimmed,
-        sourceUrl: trimmed,
-        content: await res.text(),
-      });
-    } catch (err) {
-      log.warning(`Failed fetching dataset URL ${trimmed}: ${err.message}`);
-      await pushData({
-        target: trimmed,
-        sourceUrl: trimmed,
-        detectedFormat: 'fetch_error',
-        error: err.message,
-      });
-    }
+    if (trimmed) targets.push({ sourceUrl: trimmed });
   }
 
-  if (targets.length === 0 && input.useDemoIfEmpty !== false) {
-    targets.push({
-      target: 'demo-customers-seed.sql',
-      sourceUrl: null,
-      content: buildDemoSqlDataset(),
-    });
+  if (input.useDemoIfEmpty !== false) {
+    targets.push({ target: 'demo-customers-seed.sql', sourceUrl: null, demo: true });
   }
 
   const results = [];
   let stopDueToBudget = false;
 
-  for (let i = 0; i < targets.length; i += 1) {
-    if (stopDueToBudget) break;
-    const item = targets[i];
+  for (const item of targets) {
+    if (item.demo && results.length > 0) continue;
+    if (!await canCharge(PPE_EVENTS.DATASET_ANONYMIZED)) {
+      stopDueToBudget = true;
+      break;
+    }
+
+    if (item.sourceUrl) {
+      try {
+        const res = await fetchFn(item.sourceUrl, {
+          headers: { 'User-Agent': `seedmask-apify-actor/${ENGINE_VERSION}` },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        item.target = path.basename(new URL(item.sourceUrl).pathname) || item.sourceUrl;
+        item.content = await res.text();
+      } catch (err) {
+        log.warning(`Failed fetching dataset URL ${item.sourceUrl}: ${err.message}`);
+        await pushData({
+          target: item.sourceUrl,
+          sourceUrl: item.sourceUrl,
+          detectedFormat: 'fetch_error',
+          error: err.message,
+        });
+        continue;
+      }
+    } else if (item.demo) {
+      item.content = buildDemoSqlDataset();
+    }
     const preAudit = auditUnmaskedPii(item.content, { filename: item.target, redactFindings: true });
     const anonymized = anonymizeDataset(item.content, {
       filename: item.target,
@@ -112,22 +121,27 @@ export async function runSeedMaskActor(input = {}, runtime = {}, options = {}) {
       salt: sessionSalt,
     });
 
-    const chargeMain = await charge(PPE_EVENTS.DATASET_ANONYMIZED, 1);
-    if (chargeMain?.chargeLimitReached) stopDueToBudget = true;
+    if (!await charge(PPE_EVENTS.DATASET_ANONYMIZED)) {
+      stopDueToBudget = true;
+      break;
+    }
 
-    const baseKey = sanitizeKvKey(`seedmask-${i + 1}-${item.target}`);
+    const baseKey = sanitizeKvKey(`seedmask-${results.length + 1}-${item.target}`);
     const sanitizedKey = `${baseKey}-sanitized.txt`;
     await setValue(sanitizedKey, anonymized.sanitizedOutput, {
       contentType: 'text/plain; charset=utf-8',
     });
 
     let reportKey = null;
-    if (generateAuditReport && !stopDueToBudget) {
-      const md = exportMarkdownAuditReport(anonymized);
-      const chargeReport = await charge(PPE_EVENTS.PII_AUDIT_REPORT_GENERATED, 1);
-      if (chargeReport?.chargeLimitReached) stopDueToBudget = true;
-      reportKey = `${baseKey}-certificate.md`;
-      await setValue(reportKey, md, { contentType: 'text/markdown; charset=utf-8' });
+    if (generateAuditReport) {
+      if (await charge(PPE_EVENTS.PII_AUDIT_REPORT_GENERATED)) {
+        reportKey = `${baseKey}-certificate.md`;
+        await setValue(reportKey, exportMarkdownAuditReport(anonymized), {
+          contentType: 'text/markdown; charset=utf-8',
+        });
+      } else {
+        stopDueToBudget = true;
+      }
     }
 
     const row = {

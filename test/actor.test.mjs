@@ -9,27 +9,39 @@ import { PPE_EVENTS, buildDemoSqlDataset, runSeedMaskActor } from '../src/runner
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-function createMockRuntime(chargeLimit = Infinity) {
+function createMockRuntime(budget = Infinity, prices = {}) {
   const charges = [];
   const dataset = [];
   const kvStore = new Map();
-  let total = 0;
+  const operations = [];
+  const price = (event) => prices[event] ?? 1;
+  const available = (event) => Math.floor(budget / price(event));
   return {
     charges,
     dataset,
     kvStore,
+    operations,
     runtime: {
       log: { info: () => {}, warning: () => {}, error: () => {} },
-      async charge({ eventName, count = 1 }) {
+      canCharge: (event) => available(event) >= 1,
+      async charge({ eventName, count }) {
         charges.push({ eventName, count });
-        total += count;
-        return { chargedCount: count, chargeLimitReached: total >= chargeLimit };
+        operations.push(['charge', eventName]);
+        const chargedCount = Math.min(count, available(eventName));
+        budget -= chargedCount * price(eventName);
+        return {
+          chargedCount,
+          eventChargeLimitReached: available(eventName) === 0,
+          chargeableWithinLimit: Object.fromEntries(Object.values(PPE_EVENTS).map((event) => [event, available(event)])),
+        };
       },
       async pushData(item) {
         dataset.push(item);
+        operations.push(['dataset', item.target]);
       },
       async setValue(key, val) {
         kvStore.set(key, val);
+        operations.push(['kv', key]);
       },
     },
   };
@@ -66,9 +78,11 @@ test('Default demo SQL dataset anonymizes emails/phones/cards, preserves determi
   assert.ok(mock.kvStore.has('AUDIT_SUMMARY'));
 });
 
-test('Remote CSV URL fetch works against local mock HTTP server and respects PPE budget cap', async () => {
+test('Remote SQL URL fetch works against local mock HTTP server and respects PPE budget cap', async () => {
   const sampleSql = buildDemoSqlDataset();
+  const paths = [];
   const server = http.createServer((req, res) => {
+    paths.push(req.url);
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(sampleSql);
   });
@@ -76,18 +90,33 @@ test('Remote CSV URL fetch works against local mock HTTP server and respects PPE
   const port = server.address().port;
 
   try {
-    const mock = createMockRuntime(1);
-    const { summary, results } = await runSeedMaskActor(
-      {
-        datasetUrls: [`http://127.0.0.1:${port}/users1.sql`, `http://127.0.0.1:${port}/users2.sql`],
-        generateAuditReport: true,
-      },
-      mock.runtime
-    );
-    assert.equal(summary.anonymizedDatasets, 1);
-    assert.equal(summary.stoppedDueToChargeLimit, true);
-    assert.equal(results[0].target, 'users1.sql');
-    assert.equal(mock.charges.length, 1);
+    for (const [budget, bundlePrice, targetCount, hasReport] of [
+      [0, 1, 0, false],
+      [1, 1, 1, false],
+      [2, 1, 1, true],
+      [2, 3, 2, false],
+    ]) {
+      paths.length = 0;
+      const primary = PPE_EVENTS.DATASET_ANONYMIZED;
+      const bundle = PPE_EVENTS.PII_AUDIT_REPORT_GENERATED;
+      const mock = createMockRuntime(budget, { [bundle]: bundlePrice });
+      const urls = [1, 2].map((number) => `http://127.0.0.1:${port}/users${number}.sql`);
+      const { summary, results } = await runSeedMaskActor(
+        { datasetUrls: urls, generateAuditReport: true },
+        mock.runtime,
+      );
+      assert.equal(summary.anonymizedDatasets, targetCount);
+      assert.equal(summary.stoppedDueToChargeLimit, true);
+      assert.deepEqual(paths, ['/users1.sql', '/users2.sql'].slice(0, targetCount));
+      const expected = [];
+      for (const row of results) {
+        assert.equal(Boolean(row.reportKey), hasReport);
+        expected.push(['charge', primary], ['kv', row.sanitizedKey]);
+        if (hasReport) expected.push(['charge', bundle], ['kv', row.reportKey]);
+        expected.push(['dataset', row.target]);
+      }
+      assert.deepEqual(mock.operations, [...expected, ['kv', 'AUDIT_SUMMARY']]);
+    }
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

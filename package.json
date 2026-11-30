@@ -1,0 +1,18 @@
+{
+  "name": "seedmask-apify-actor",
+  "version": "1.0.0",
+  "description": "Apify Pay-Per-Event Actor for deterministic format-preserving PII anonymization across PostgreSQL COPY, SQL INSERT, CSV, JSONL, and JSON datasets.",
+  "type": "module",
+  "main": "src/main.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test test/actor.test.mjs"
+  },
+  "dependencies": {
+    "apify": "^3.2.6"
+  },
+  "license": "MIT"
+}

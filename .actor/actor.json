@@ -1,0 +1,51 @@
+{
+  "actorSpecification": 1,
+  "name": "seedmask-pii-anonymizer",
+  "title": "SeedMask — SQL, CSV & JSONL Deterministic PII Anonymizer",
+  "description": "Anonymize PostgreSQL COPY, SQL INSERT, CSV, and JSONL fixtures with HMAC-SHA256 FK-safe pseudonyms, Luhn-valid test cards, RFC 2606 emails, and zero-plaintext audit certificates.",
+  "version": "1.0",
+  "buildTag": "latest",
+  "meta": {
+    "templateId": "js-empty"
+  },
+  "minMemoryMbytes": 256,
+  "maxMemoryMbytes": 1024,
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "dockerfile": "../Dockerfile",
+  "storages": {
+    "dataset": {
+      "actorSpecification": 1,
+      "views": {
+        "overview": {
+          "title": "PII Anonymization Overview",
+          "transformation": {
+            "fields": [
+              "target",
+              "detectedFormat",
+              "rowsProcessed",
+              "totalPiiScrubbed",
+              "uniqueEntitiesMapped",
+              "certificateId",
+              "sanitizedKey",
+              "reportKey"
+            ]
+          },
+          "display": {
+            "component": "table",
+            "properties": {
+              "target": { "label": "Dataset Target", "format": "text" },
+              "detectedFormat": { "label": "Format", "format": "text" },
+              "rowsProcessed": { "label": "Rows", "format": "number" },
+              "totalPiiScrubbed": { "label": "PII Scrubbed", "format": "number" },
+              "uniqueEntitiesMapped": { "label": "Entities", "format": "number" },
+              "certificateId": { "label": "Certificate ID", "format": "text" },
+              "sanitizedKey": { "label": "Sanitized KV Key", "format": "text" },
+              "reportKey": { "label": "Report KV Key", "format": "text" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

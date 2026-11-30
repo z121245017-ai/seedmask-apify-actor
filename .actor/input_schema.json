@@ -1,0 +1,52 @@
+{
+  "title": "SeedMask Deterministic PII Anonymizer Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "datasetUrls": {
+      "title": "Remote SQL / CSV / JSONL Dataset URLs",
+      "type": "array",
+      "description": "List of HTTPS URLs pointing to PostgreSQL COPY dumps, SQL INSERT files, CSVs, JSONL, or JSON files to anonymize.",
+      "editor": "stringList",
+      "prefill": []
+    },
+    "inlineContent": {
+      "title": "Inline SQL / CSV / JSONL Dataset",
+      "type": "string",
+      "description": "Optional inline PostgreSQL COPY, SQL INSERT, CSV, JSONL, or JSON payload to anonymize.",
+      "editor": "textarea"
+    },
+    "format": {
+      "title": "Dataset Format",
+      "type": "string",
+      "description": "Parser format override (auto-detects PostgreSQL COPY, SQL INSERT, CSV, JSONL, or JSON by default).",
+      "enum": ["auto", "pg_copy", "sql_insert", "csv", "jsonl", "json", "text"],
+      "default": "auto"
+    },
+    "emailDomain": {
+      "title": "Synthetic Email Domain (RFC 2606)",
+      "type": "string",
+      "description": "Safe synthetic email domain applied to anonymized addresses (defaults to example.test).",
+      "default": "example.test",
+      "editor": "textfield"
+    },
+    "sessionSalt": {
+      "title": "Shared HMAC-SHA256 Session Salt (Optional)",
+      "type": "string",
+      "description": "Optional shared salt to preserve identical FOREIGN KEY / UNIQUE pseudonyms across multiple tables.",
+      "editor": "textfield"
+    },
+    "generateAuditReport": {
+      "title": "Generate Zero-Plaintext Markdown Audit Certificate",
+      "type": "boolean",
+      "description": "Generate a Markdown compliance certificate and unmasked-PII pre-check report (charges pii-audit-report-generated).",
+      "default": true
+    },
+    "useDemoIfEmpty": {
+      "title": "Run Built-In Synthetic SQL Demo If Empty",
+      "type": "boolean",
+      "description": "When no URLs or inline dataset are provided, anonymize a built-in synthetic SQL fixture.",
+      "default": true
+    }
+  }
+}
